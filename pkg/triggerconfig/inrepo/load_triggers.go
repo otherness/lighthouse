@@ -336,9 +336,9 @@ func getPipelineFromURL(path string) ([]byte, error) {
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to get URL %s", path)
 	}
-	gitToken := basicAuthGit(req.URL.Hostname())
+	gitToken := basicAuthGit(req.URL)
 	if gitToken != "" {
-		req.Header.Add("Authorization", "Basic "+gitToken)
+		req.Header.Set("Authorization", "Basic "+gitToken)
 	}
 
 	resp, err := client.Do(req)
@@ -365,8 +365,12 @@ func IsScmNotFound(err error) bool {
 	return false
 }
 
-func basicAuthGit(host string) string {
-	if host == os.Getenv("GIT_SERVER") {
+func basicAuthGit(target *url.URL) string {
+	host := ""
+	if target != nil {
+		host = target.Hostname()
+	}
+	if matchesGitServer(target, os.Getenv("GIT_SERVER")) {
 		user := os.Getenv("GIT_USER")
 		token := os.Getenv("GIT_TOKEN")
 		if user != "" && token != "" {
@@ -380,10 +384,45 @@ func basicAuthGit(host string) string {
 	return ""
 }
 
+func matchesGitServer(target *url.URL, gitServer string) bool {
+	if target == nil || target.Hostname() == "" {
+		return false
+	}
+	gitServer = strings.TrimSpace(gitServer)
+	if gitServer == "" {
+		return false
+	}
+	if parsed, err := url.Parse(gitServer); err == nil && parsed.Hostname() != "" {
+		if !strings.EqualFold(target.Hostname(), parsed.Hostname()) {
+			return false
+		}
+		if strings.EqualFold(parsed.Scheme, "https") && !strings.EqualFold(target.Scheme, "https") {
+			return false
+		}
+		return normalizedPort(target) == normalizedPort(parsed)
+	}
+	// Fall back to bare hostname comparison when GIT_SERVER has no scheme.
+	return strings.EqualFold(target.Hostname(), gitServer)
+}
+
+func normalizedPort(u *url.URL) string {
+	port := u.Port()
+	if (strings.EqualFold(u.Scheme, "https") && port == "443") ||
+		(strings.EqualFold(u.Scheme, "http") && port == "80") {
+		return ""
+	}
+	return port
+}
+
 func redirectPolicyFunc(req *http.Request, via []*http.Request) error {
-	gitToken := basicAuthGit(req.URL.Hostname())
+	if len(via) >= 10 {
+		return errors.New("stopped after 10 redirects")
+	}
+	gitToken := basicAuthGit(req.URL)
 	if gitToken != "" {
-		req.Header.Add("Authorization", "Basic "+gitToken)
+		req.Header.Set("Authorization", "Basic "+gitToken)
+	} else {
+		req.Header.Del("Authorization")
 	}
 	return nil
 }
